@@ -31,10 +31,12 @@ env:
   SEMGREP_VERSION: "1.188.0"
 
 jobs:
-  secrets:
-    name: gitleaks
+  scans:
+    # One job (one runner container) for every scan: each scan is a step that runs even if an earlier one failed,
+    # so a run reports all findings; the job fails if any scan failed.
+    name: scans
     runs-on: [self-hosted, contabo]
-    timeout-minutes: 10
+    timeout-minutes: 40
     permissions:
       contents: read
     steps:
@@ -42,116 +44,79 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Effective diff base
+        id: base
+        env:
+          BASE: ${{ inputs.base-sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          # Branches: always the merge-base with the default branch, so the PR shows every finding main would see.
+          # Default branch: the previous main commit (push "before"). Empty = full scan.
+          base_of() { if [ "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" ] && git rev-parse -q --verify "origin/$DEFAULT_BRANCH" >/dev/null; then git merge-base HEAD "origin/$DEFAULT_BRANCH" 2>/dev/null || true;
+            elif [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then echo "$BASE"; fi; }
+          BASE=$(base_of)
+          echo "sha=$BASE" >> "$GITHUB_OUTPUT"; echo "diff base: ${BASE:-none (full scan)}"
       - name: Install gitleaks (checksum-pinned)
+        if: ${{ !cancelled() }}
         run: |
           mkdir -p "$RUNNER_TEMP/bin" && cd "$RUNNER_TEMP"
           curl -fsSLo g.tgz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           echo "${GITLEAKS_SHA256}  g.tgz" | sha256sum -c - && tar -xzf g.tgz -C bin gitleaks
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Scan for leaked secrets
+        if: ${{ !cancelled() }}
         env:
-          BASE: ${{ inputs.base-sha }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          BASE: ${{ steps.base.outputs.sha }}
         run: |
-          # effective base: given commit if it exists; for a new branch (all-zero base) the merge-base with the default branch
-          # Branches: always diff against the merge-base with the default branch, so the PR shows every finding main would see.
-          # Default branch: diff against the previous main commit (push "before").
-          base_of() { if [ "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" ] && git rev-parse -q --verify "origin/$DEFAULT_BRANCH" >/dev/null; then git merge-base HEAD "origin/$DEFAULT_BRANCH" 2>/dev/null || true;
-            elif [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then echo "$BASE"; fi; }
-          BASE=$(base_of)
           if [ -n "$BASE" ]; then
             gitleaks git --redact --no-banner --log-opts="$BASE..HEAD" .
           else
             gitleaks git --redact --no-banner .
           fi
-
-  dependencies:
-    name: osv-scanner
-    runs-on: [self-hosted, contabo]
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
       - name: Install osv-scanner (checksum-pinned)
+        if: ${{ !cancelled() }}
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           curl -fsSLo "$RUNNER_TEMP/bin/osv-scanner" "https://github.com/google/osv-scanner/releases/download/v${OSV_VERSION}/osv-scanner_linux_amd64"
           echo "${OSV_SHA256}  $RUNNER_TEMP/bin/osv-scanner" | sha256sum -c - && chmod +x "$RUNNER_TEMP/bin/osv-scanner"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Scan dependencies (fail on new vulnerabilities)
+        if: ${{ !cancelled() }}
         env:
-          BASE: ${{ inputs.base-sha }}
+          BASE: ${{ steps.base.outputs.sha }}
           MODE: ${{ inputs.fail-on-osv }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          # effective base: given commit if it exists; for a new branch (all-zero base) the merge-base with the default branch
-          # Branches: always diff against the merge-base with the default branch, so the PR shows every finding main would see.
-          # Default branch: diff against the previous main commit (push "before").
-          base_of() { if [ "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" ] && git rev-parse -q --verify "origin/$DEFAULT_BRANCH" >/dev/null; then git merge-base HEAD "origin/$DEFAULT_BRANCH" 2>/dev/null || true;
-            elif [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then echo "$BASE"; fi; }
-          BASE=$(base_of)
           set +e
+          cd "$GITHUB_WORKSPACE"; T="$RUNNER_TEMP/osv"; mkdir -p "$T"   # keep the workspace clean (semgrep baseline needs it)
           ids() { [ -s "$1" ] || return 0; jq -r '[.results[]?.packages[]? | .package.name as $p | .vulnerabilities[]? | "\($p) \(.id)"] | unique[]' "$1"; }
-          osv-scanner scan source -r --format json . > head.json 2> osv.err; rc=$?
+          osv-scanner scan source -r --format json . > "$T/head.json" 2> "$T/osv.err"; rc=$?
           # exit 128 = no lockfiles/manifests in the repo: nothing to scan, which is a pass
-          if [ $rc -eq 128 ] && grep -qs "No package sources found" osv.err head.json; then echo "No dependency manifests found; nothing to scan" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
-          [ $rc -gt 1 ] && { cat osv.err; echo "osv-scanner error ($rc)"; exit $rc; }
+          if [ $rc -eq 128 ] && grep -qs "No package sources found" "$T/osv.err" "$T/head.json"; then echo "No dependency manifests found; nothing to scan" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          [ $rc -gt 1 ] && { cat "$T/osv.err"; echo "osv-scanner error ($rc)"; exit $rc; }
           osv-scanner scan source -r --format table . | tee -a "$GITHUB_STEP_SUMMARY" >/dev/null
-          ids head.json > head.txt
+          ids "$T/head.json" > "$T/head.txt"
           if [ "$MODE" = none ]; then exit 0; fi
           if [ "$MODE" = new ] && [ -n "$BASE" ]; then
             git worktree add -q "$RUNNER_TEMP/base" "$BASE"
-            osv-scanner scan source -r --format json "$RUNNER_TEMP/base" > base.json
-            ids base.json > base.txt
-            comm -13 base.txt head.txt > new.txt
-            if [ -s new.txt ]; then echo "::error::New vulnerable dependencies:"; cat new.txt; exit 1; fi
-            echo "No new vulnerabilities ($(wc -l < head.txt) already known on base)"; exit 0
+            osv-scanner scan source -r --format json "$RUNNER_TEMP/base" > "$T/base.json"
+            ids "$T/base.json" > "$T/base.txt"; git worktree remove --force "$RUNNER_TEMP/base"
+            comm -13 "$T/base.txt" "$T/head.txt" > "$T/new.txt"
+            if [ -s "$T/new.txt" ]; then echo "::error::New vulnerable dependencies:"; cat "$T/new.txt"; exit 1; fi
+            echo "No new vulnerabilities ($(wc -l < "$T/head.txt") already known on base)"; exit 0
           fi
-          if [ -s head.txt ]; then echo "::error::Vulnerable dependencies found"; cat head.txt; exit 1; fi
-
-  sast:
-    name: semgrep
-    runs-on: [self-hosted, contabo]
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
+          if [ -s "$T/head.txt" ]; then echo "::error::Vulnerable dependencies found"; cat "$T/head.txt"; exit 1; fi
       - name: Semgrep CE (only new findings fail on PRs/branches)
+        if: ${{ !cancelled() }}
         env:
-          BASE: ${{ inputs.base-sha }}
+          BASE: ${{ steps.base.outputs.sha }}
           CONFIG: ${{ inputs.semgrep-config }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          # effective base: given commit if it exists; for a new branch (all-zero base) the merge-base with the default branch
-          # Branches: always diff against the merge-base with the default branch, so the PR shows every finding main would see.
-          # Default branch: diff against the previous main commit (push "before").
-          base_of() { if [ "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" ] && git rev-parse -q --verify "origin/$DEFAULT_BRANCH" >/dev/null; then git merge-base HEAD "origin/$DEFAULT_BRANCH" 2>/dev/null || true;
-            elif [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then echo "$BASE"; fi; }
-          BASE=$(base_of)
           python3 -m venv "$RUNNER_TEMP/sg" && "$RUNNER_TEMP/sg/bin/pip" install -q "semgrep==${SEMGREP_VERSION}"
           args=(scan --config "$CONFIG" --metrics=off --error --disable-version-check)
           if [ -n "$BASE" ]; then args+=(--baseline-commit "$BASE"); fi
           "$RUNNER_TEMP/sg/bin/semgrep" "${args[@]}" .
-
-  workflows:
-    name: actionlint + zizmor
-    runs-on: [self-hosted, contabo]
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - name: Lint GitHub workflows
+        if: ${{ !cancelled() }}
         run: |
           [ -d .github/workflows ] || { echo "no workflows"; exit 0; }
           cd "$RUNNER_TEMP"
@@ -164,6 +129,19 @@ jobs:
           "$RUNNER_TEMP/actionlint" -color -config-file "$cfg"
           python3 -m venv "$RUNNER_TEMP/zz" && "$RUNNER_TEMP/zz/bin/pip" install -q "zizmor==${ZIZMOR_VERSION}"
           "$RUNNER_TEMP/zz/bin/zizmor" --offline --min-severity medium .github/workflows
+      - name: Generate SPDX SBOM of the source tree
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo s.tgz "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          echo "${SYFT_SHA256}  s.tgz" | sha256sum -c - && tar -xzf s.tgz syft
+          "$RUNNER_TEMP/syft" "dir:$GITHUB_WORKSPACE" -o spdx-json="$RUNNER_TEMP/sbom.spdx.json" -q
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: sbom-source
+          path: ${{ runner.temp }}/sbom.spdx.json
+          retention-days: 7
 
   dependency-review:
     name: dependency-review
@@ -177,25 +155,3 @@ jobs:
       - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
-
-  sbom:
-    name: sbom (syft)
-    runs-on: [self-hosted, contabo]
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Generate SPDX SBOM of the source tree
-        run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSLo s.tgz "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
-          echo "${SYFT_SHA256}  s.tgz" | sha256sum -c - && tar -xzf s.tgz syft
-          "$RUNNER_TEMP/syft" "dir:$GITHUB_WORKSPACE" -o spdx-json="$RUNNER_TEMP/sbom.spdx.json" -q
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: sbom-source
-          path: ${{ runner.temp }}/sbom.spdx.json
-          retention-days: 7

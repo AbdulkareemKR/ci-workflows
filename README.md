@@ -6,7 +6,7 @@ It must be public so private repos in other accounts (sadacompany, Enjad, Letask
 
 | Workflow | What it checks | Runner class |
 |---|---|---|
-| `security.yml` | gitleaks (new commits), osv-scanner (new vulns vs base), Semgrep CE (`--baseline-commit`), actionlint + zizmor, dependency-review (public repos), Syft SBOM | contabo |
+| `security.yml` | one `scans` job (one runner): gitleaks (new commits), osv-scanner (new vulns vs base), Semgrep CE (`--baseline-commit`), actionlint + zizmor, dependency-review (public repos), Syft SBOM | contabo |
 | `node.yml` | frozen install, required scripts exist, lint, Prettier check, `tsc --noEmit`, unit tests + coverage summary, build (Next cache), `test:smoke` against the built app if the repo defines it, optional Postgres integration tests, optional Playwright smoke, optional expo-doctor | contabo / contabo-docker |
 | `python.yml` | ruff lint + format, pytest + coverage (fails if no tests), optional mypy, optional Postgres | contabo / contabo-docker |
 | `static.yml` | html-validate, build if package.json | contabo |
