@@ -1,0 +1,78 @@
+# Reusable gated deploy to Coolify. Runs on the contabo-deploy class (push/workflow_dispatch on the default branch only).
+# 1) Refuses unless the commit's `ci-gate` check is green. 2) Pins the Coolify app to that exact commit. 3) Deploys and waits.
+# Coolify "Auto Deploy" must be OFF for the app, so this workflow is the only way a commit reaches production.
+name: deploy-coolify
+on:
+  workflow_call:
+    inputs:
+      app-uuid:
+        type: string
+        required: true
+      coolify-url:
+        type: string
+        required: true
+      sha:
+        description: Commit to deploy (default = the commit that triggered the run). Use an older green SHA to roll back.
+        type: string
+        default: ""
+      healthcheck-url:
+        type: string
+        default: ""
+    secrets:
+      COOLIFY_TOKEN:
+        required: true
+
+permissions: {}
+
+jobs:
+  deploy:
+    name: deploy (coolify)
+    runs-on: [self-hosted, contabo-deploy]
+    timeout-minutes: 30
+    concurrency:
+      group: deploy-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - name: Refuse unless ci-gate is green for this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha || github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          h=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json")
+          # ignore skipped gates (same-repo PR runs); newest real result must be success
+          concl=$(curl -fsS "${h[@]}" "https://api.github.com/repos/$REPO/commits/$SHA/check-runs?check_name=ci-gate&filter=all&per_page=100" \
+            | jq -r '[.check_runs[] | select(.app.slug == "github-actions" and .status == "completed" and .conclusion != "skipped")] | sort_by(.completed_at) | last | .conclusion // "missing"')
+          echo "ci-gate for $SHA: $concl"
+          [ "$concl" = success ] || { echo "::error::Deploy blocked: ci-gate is '$concl' for $SHA"; exit 1; }
+          # the commit must be on the default branch (blocks deploying a green fork/feature commit)
+          def=$(curl -fsS "${h[@]}" "https://api.github.com/repos/$REPO" | jq -r .default_branch)
+          st=$(curl -fsS "${h[@]}" "https://api.github.com/repos/$REPO/compare/$def...$SHA" | jq -r .status)
+          case "$st" in identical|behind) ;; *) echo "::error::Deploy blocked: $SHA is not on $def ($st)"; exit 1 ;; esac
+      - name: Pin app to the commit and deploy
+        id: deploy
+        env:
+          TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+          URL: ${{ inputs.coolify-url }}
+          APP: ${{ inputs.app-uuid }}
+          SHA: ${{ inputs.sha || github.sha }}
+        run: |
+          api() { curl -fsS -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" "$@"; }
+          api -X PATCH "$URL/api/v1/applications/$APP" -d "{\"git_commit_sha\":\"$SHA\"}" >/dev/null
+          dep=$(api "$URL/api/v1/deploy?uuid=$APP&force=false" | jq -r '.deployments[0].deployment_uuid')
+          [ -n "$dep" ] && [ "$dep" != null ] || { echo "::error::Coolify did not queue a deployment"; exit 1; }
+          for _ in $(seq 1 120); do
+            st=$(api "$URL/api/v1/deployments/$dep" | jq -r '.status')
+            echo "deployment $dep: $st"; case "$st" in finished) exit 0 ;; failed|cancelled*) exit 1 ;; esac; sleep 10
+          done
+          echo "::error::timed out waiting for Coolify"; exit 1
+      - name: Health check
+        if: inputs.healthcheck-url != ''
+        env:
+          HC: ${{ inputs.healthcheck-url }}
+        run: |
+          for _ in $(seq 1 30); do code=$(curl -s -o /dev/null -w '%{http_code}' "$HC"); [ "$code" = 200 ] && { echo healthy; exit 0; }; sleep 5; done
+          echo "::error::Health check failed after deploy. Roll back: run this workflow manually with the previous green SHA."; exit 1

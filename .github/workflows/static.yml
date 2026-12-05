@@ -1,0 +1,46 @@
+# Reusable checks for static HTML/CSS/JS sites. Contabo runners only.
+name: static
+on:
+  workflow_call:
+    inputs:
+      site-dir:
+        type: string
+        default: "."
+      html-validate-blocking:
+        description: Fail on HTML validation errors (start false on legacy sites, then flip to true)
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  quality:
+    name: html-validate + format
+    runs-on: [self-hosted, contabo]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+      - name: Validate HTML
+        env:
+          DIR: ${{ inputs.site-dir }}
+          BLOCK: ${{ inputs.html-validate-blocking }}
+        run: |
+          files=$(find "$DIR" -name '*.html' -not -path '*/node_modules/*' | head -500)
+          [ -z "$files" ] && { echo "no html"; exit 0; }
+          [ -f .htmlvalidate.json ] || echo '{"extends":["html-validate:recommended"]}' > "$RUNNER_TEMP/hv.json"
+          cfg=$([ -f .htmlvalidate.json ] && echo .htmlvalidate.json || echo "$RUNNER_TEMP/hv.json")
+          # shellcheck disable=SC2086
+          npx --yes html-validate@11.25.0 --config "$cfg" $files || { [ "$BLOCK" = true ] && exit 1 || echo "::warning::HTML validation errors (non-blocking)"; }
+      - name: Build if the site has one
+        run: |
+          if [ -f package.json ]; then
+            if [ -f package-lock.json ]; then npm ci; else echo "::error::commit package-lock.json"; exit 1; fi
+            npm run --if-present lint && npm run --if-present build
+          fi
