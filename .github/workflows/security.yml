@@ -111,7 +111,7 @@ jobs:
           BASE: ${{ steps.base.outputs.sha }}
           CONFIG: ${{ inputs.semgrep-config }}
         run: |
-          python3 -m venv "$RUNNER_TEMP/sg" && "$RUNNER_TEMP/sg/bin/pip" install -q "semgrep==${SEMGREP_VERSION}"
+          python3 -m venv "$RUNNER_TEMP/sg" && for _try in 1 2 3; do "$RUNNER_TEMP/sg/bin/pip" install -q --retries 5 "semgrep==${SEMGREP_VERSION}" && break; [ $_try = 3 ] && exit 1; sleep 20; done
           args=(scan --config "$CONFIG" --metrics=off --error --disable-version-check)
           if [ -n "$BASE" ]; then args+=(--baseline-commit "$BASE"); fi
           "$RUNNER_TEMP/sg/bin/semgrep" "${args[@]}" .
@@ -127,7 +127,7 @@ jobs:
           cfg=.github/actionlint.yaml; [ -f "$cfg" ] || cfg=.github/actionlint.yml
           if [ ! -f "$cfg" ]; then cfg="$RUNNER_TEMP/actionlint.yaml"; printf 'self-hosted-runner:\n  labels: [contabo, contabo-docker, contabo-deploy]\n' > "$cfg"; fi
           "$RUNNER_TEMP/actionlint" -color -config-file "$cfg"
-          python3 -m venv "$RUNNER_TEMP/zz" && "$RUNNER_TEMP/zz/bin/pip" install -q "zizmor==${ZIZMOR_VERSION}"
+          python3 -m venv "$RUNNER_TEMP/zz" && for _try in 1 2 3; do "$RUNNER_TEMP/zz/bin/pip" install -q --retries 5 "zizmor==${ZIZMOR_VERSION}" && break; [ $_try = 3 ] && exit 1; sleep 20; done
           "$RUNNER_TEMP/zz/bin/zizmor" --offline --min-severity medium .github/workflows
       - name: Generate SPDX SBOM of the source tree
         if: ${{ !cancelled() }}
