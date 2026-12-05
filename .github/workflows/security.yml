@@ -81,10 +81,12 @@ jobs:
           MODE: ${{ inputs.fail-on-osv }}
         run: |
           set +e
-          ids() { jq -r '[.results[]?.packages[]? | .package.name as $p | .vulnerabilities[]? | "\($p) \(.id)"] | unique[]' "$1"; }
-          osv-scanner scan source -r --format json . > head.json; rc=$?
+          ids() { [ -s "$1" ] || return 0; jq -r '[.results[]?.packages[]? | .package.name as $p | .vulnerabilities[]? | "\($p) \(.id)"] | unique[]' "$1"; }
+          osv-scanner scan source -r --format json . > head.json 2> osv.err; rc=$?
+          # exit 128 = no lockfiles/manifests in the repo: nothing to scan, which is a pass
+          if [ $rc -eq 128 ] && grep -qs "No package sources found" osv.err head.json; then echo "No dependency manifests found; nothing to scan" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          [ $rc -gt 1 ] && { cat osv.err; echo "osv-scanner error ($rc)"; exit $rc; }
           osv-scanner scan source -r --format table . | tee -a "$GITHUB_STEP_SUMMARY" >/dev/null
-          [ $rc -gt 1 ] && { echo "osv-scanner error ($rc)"; exit $rc; }
           ids head.json > head.txt
           if [ "$MODE" = none ]; then exit 0; fi
           if [ "$MODE" = new ] && [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
@@ -134,7 +136,11 @@ jobs:
           cd "$RUNNER_TEMP"
           curl -fsSLo a.tgz "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
           echo "${ACTIONLINT_SHA256}  a.tgz" | sha256sum -c - && tar -xzf a.tgz actionlint
-          cd "$GITHUB_WORKSPACE" && "$RUNNER_TEMP/actionlint" -color
+          cd "$GITHUB_WORKSPACE"
+          # our self-hosted labels must be known to actionlint; a repo's own .github/actionlint.yaml wins
+          cfg=.github/actionlint.yaml; [ -f "$cfg" ] || cfg=.github/actionlint.yml
+          if [ ! -f "$cfg" ]; then cfg="$RUNNER_TEMP/actionlint.yaml"; printf 'self-hosted-runner:\n  labels: [contabo, contabo-docker, contabo-deploy]\n' > "$cfg"; fi
+          "$RUNNER_TEMP/actionlint" -color -config-file "$cfg"
           python3 -m venv "$RUNNER_TEMP/zz" && "$RUNNER_TEMP/zz/bin/pip" install -q "zizmor==${ZIZMOR_VERSION}"
           "$RUNNER_TEMP/zz/bin/zizmor" --offline --min-severity medium .github/workflows
 
