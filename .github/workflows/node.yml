@@ -231,6 +231,13 @@ jobs:
           CI: "true"
           NEXT_TELEMETRY_DISABLED: "1"
         run: npm run --if-present build
+      - name: Smoke test of the built app (test:smoke, if the repo has one)
+        env:
+          CI: "true"
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: |
+          if jq -e '.scripts["test:smoke"]' package.json >/dev/null; then npm run test:smoke
+          else echo "No test:smoke script" >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Playwright smoke
         if: inputs.playwright
         env:
