@@ -102,4 +102,4 @@ jobs:
       - name: Coverage summary
         if: always()
         run: |
-          [ -f coverage.xml ] && python3 -c "import xml.etree.ElementTree as E;r=E.parse('coverage.xml').getroot();print(f\"Line coverage: {float(r.get('line-rate'))*100:.1f}%\")" >> "$GITHUB_STEP_SUMMARY" || true
+          if [ -f coverage.xml ]; then python3 -c "import xml.etree.ElementTree as E;r=E.parse('coverage.xml').getroot();print(f\"Line coverage: {float(r.get('line-rate'))*100:.1f}%\")" >> "$GITHUB_STEP_SUMMARY" || true; fi

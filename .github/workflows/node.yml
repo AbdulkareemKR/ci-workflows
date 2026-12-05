@@ -54,7 +54,7 @@ jobs:
           elif [ -f yarn.lock ]; then echo "pm=yarn" >> "$GITHUB_OUTPUT"
           elif [ -f bun.lock ] || [ -f bun.lockb ]; then echo "pm=bun" >> "$GITHUB_OUTPUT"
           else echo "pm=npm" >> "$GITHUB_OUTPUT"; fi
-          for f in .nvmrc .node-version; do [ -f "$f" ] && { echo "file=$f" >> "$GITHUB_OUTPUT"; break; }; done
+          for f in .nvmrc .node-version; do if [ -f "$f" ]; then echo "file=$f" >> "$GITHUB_OUTPUT"; break; fi; done
       - if: steps.pm.outputs.pm == 'pnpm'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - if: steps.pm.outputs.pm == 'bun'
@@ -116,7 +116,7 @@ jobs:
         run: |
           if [ -f pnpm-lock.yaml ]; then echo "pm=pnpm" >> "$GITHUB_OUTPUT"; elif [ -f yarn.lock ]; then echo "pm=yarn" >> "$GITHUB_OUTPUT"
           elif [ -f bun.lock ] || [ -f bun.lockb ]; then echo "pm=bun" >> "$GITHUB_OUTPUT"; else echo "pm=npm" >> "$GITHUB_OUTPUT"; fi
-          for f in .nvmrc .node-version; do [ -f "$f" ] && { echo "file=$f" >> "$GITHUB_OUTPUT"; break; }; done
+          for f in .nvmrc .node-version; do if [ -f "$f" ]; then echo "file=$f" >> "$GITHUB_OUTPUT"; break; fi; done
       - if: steps.pm.outputs.pm == 'pnpm'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - if: steps.pm.outputs.pm == 'bun'
@@ -203,7 +203,7 @@ jobs:
         run: |
           if [ -f pnpm-lock.yaml ]; then echo "pm=pnpm" >> "$GITHUB_OUTPUT"; elif [ -f yarn.lock ]; then echo "pm=yarn" >> "$GITHUB_OUTPUT"
           elif [ -f bun.lock ] || [ -f bun.lockb ]; then echo "pm=bun" >> "$GITHUB_OUTPUT"; else echo "pm=npm" >> "$GITHUB_OUTPUT"; fi
-          for f in .nvmrc .node-version; do [ -f "$f" ] && { echo "file=$f" >> "$GITHUB_OUTPUT"; break; }; done
+          for f in .nvmrc .node-version; do if [ -f "$f" ]; then echo "file=$f" >> "$GITHUB_OUTPUT"; break; fi; done
       - if: steps.pm.outputs.pm == 'pnpm'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - if: steps.pm.outputs.pm == 'bun'
